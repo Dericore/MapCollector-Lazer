@@ -1,6 +1,6 @@
 # Map Collector
 
-A free Windows app for your osu!(stable) beatmap collections.
+A free Windows app for your osu!(lazer) beatmap collections.
 
 > **Unofficial fan project.** Not affiliated with or endorsed by osu! or ppy Pty Ltd.
 
