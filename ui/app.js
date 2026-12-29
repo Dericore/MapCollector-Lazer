@@ -2,7 +2,6 @@ const host=window.chrome.webview, $=id=>document.getElementById(id), send=(cmd,i
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const STATUS={0:'Unknown',1:'Not submitted',2:'Pending / graveyard',4:'Ranked',5:'Approved',6:'Qualified',7:'Loved'}, MODE=['osu!','taiko','catch','mania'];
 const CARD=190, GAP=10;
-// view = null shows every map; otherwise {c: collection, file: name of the imported file or null}.
 let rows=[],broken=0,maps=[],mine=[],imports=[],view=null,picked=new Map,marked=new Set,anchor=-1,dirty=false,baseline=[],known={},ignored=new Set,scores={},byHash=new Map,groups=[],cols=1,log=[],inColl=new Set,selected=null,bgs={},asked=new Set,playing=-1;
 const audio=new Audio;audio.volume=.3;
 let large={},askedLarge=new Set,blob=null;
@@ -14,14 +13,17 @@ const GRADES=['SS (silver)','SS','S (silver)','S','A','B','C','D'];
 const ms=t=>t?(t-621355968000000000)/10000:0;
 const plural=(n,w)=>num(n)+' '+w+(n===1?'':'s');
 const coll=c=>({name:c.name,hashes:c.hashes});
-// Cached per collection; reset with c.cache=null after an edit.
 function calc(c){
   if(!c.cache){const has=[],missing=[];for(const h of c.hashes){const m=byHash.get(h);m?has.push(m):missing.push(h)}const lost=missing.filter(h=>!ignored.has(h));c.cache={maps:has,missing:lost,ignored:missing.length-lost.length,sets:new Set(has.map(key)).size,set:new Set(c.hashes)}}
   return c.cache;
 }
+function updateImportBtn(count,exe){
+  const btn=$('importLazer');if(!btn)return;
+  btn.textContent=count?`Import ${num(count)} to osu!lazer`:'Import to osu!lazer';
+  btn.disabled=!count||!exe;
+}
 function load(d){
   maps=d.maps.map((a,i)=>({i,md5:a[0],artist:a[1],title:a[2],diff:a[3],mapper:a[4],folder:a[5],id:a[6],setId:a[7],status:a[8],mode:a[9],objects:a[10],length:a[11]/1000,ar:a[12],cs:a[13],hp:a[14],od:a[15],star:a[16],bpm:a[17],played:ms(a[18])}));
-  // osu!.db can list empty (0 byte) .osu files; they have no title and only get in the way.
   rows=maps;broken=maps.length;maps=maps.filter(m=>m.md5!=='d41d8cd98f00b204e9800998ecf8427e');broken-=maps.length;
   scores=d.scores;
   for(const m of maps){
@@ -32,18 +34,21 @@ function load(d){
   byHash=new Map(maps.map(m=>[m.md5,m]));
   mine=d.collections.map(coll);imports=d.imports.map(f=>({file:f.file,collections:f.collections.map(coll)}));
   bgs={};large={};asked.clear();askedLarge.clear();selected=null;view=null;marked.clear();picked.clear();stop();playing=-1;rebase();
-  known=d.known;ignored=new Set(d.ignored);$('songsPath').textContent=d.songs;$('video').value=d.video?'on':'off';$('folderPath').textContent=d.folder||'';log=[];
-  $('warn').textContent=!d.songsFound?'Songs folder not found. Open Settings to choose it.':d.warning||'';
+  known=d.known;ignored=new Set(d.ignored);
+  $('songsPath').textContent=d.songs;
+  $('exePath').textContent=d.exe||'Not found — click Change to select osu!.exe';
+  updateImportBtn(d.pendingOsz||0,d.exe);
+  $('video').value=d.video?'on':'off';$('folderPath').textContent=d.folder||'';log=[];
+  $('warn').textContent=d.warning||'';
   side();refresh();details();
 }
-// The save bar compares My collections with what is in the game, and says what differs.
 function rebase(){baseline=mine.map(c=>({c,name:c.name,maps:c.hashes.join()}));checkDirty()}
 function checkDirty(){
   const added=mine.filter(c=>!baseline.some(b=>b.c===c)).map(c=>c.name);
   const edited=baseline.filter(b=>mine.includes(b.c)&&(b.c.name!==b.name||b.c.hashes.join()!==b.maps)).map(b=>b.c.name);
   const deleted=baseline.filter(b=>!mine.includes(b.c)).map(b=>b.name);
   dirty=added.length+edited.length+deleted.length>0;post('dirty',{value:dirty});$('savebar').classList.toggle('show',dirty);
-  $('savebar').querySelector('small').textContent='Not saved to the game yet. '+[['New',added],['Changed',edited],['Deleted',deleted]].filter(x=>x[1].length).map(x=>x[0]+': '+x[1].join(', ')).join(' · ');
+  $('savebar').querySelector('small').textContent='Not saved to osu!(lazer) yet. '+[['New',added],['Changed',edited],['Deleted',deleted]].filter(x=>x[1].length).map(x=>x[0]+': '+x[1].join(', ')).join(' · ');
   $('status').textContent=num(maps.length)+' maps · '+plural(mine.length,'collection')+(broken?' · '+plural(broken,'empty map file')+' hidden':'');
 }
 const same=(a,b)=>{const x=new Set(a.hashes),y=new Set(b.hashes);return x.size===y.size&&[...x].every(h=>y.has(h))};
@@ -52,26 +57,22 @@ function note(t){$('warn').textContent=t;if(log.length<30&&!log.includes(t))log.
 function side(){
   const info=c=>{const k=calc(c),total=c.hashes.length,own=total?(total-k.missing.length)/total*100:0,skip=k.ignored?` · ${num(k.ignored)} ignored`:'';
     return `<small>${plural(total,'map')} · ${plural(k.sets,'set')}${k.missing.length?` · <em>${num(k.missing.length)} missing</em>`:total?' · complete':''}${skip}</small><div class=bar><i style="width:${own}%"></i></div>`};
-  const card=(c,group,n,extra,close)=>`<div class="col ${view&&view.c===c?'on':''} ${marked.has(c)?'pick':''}" data-f="${group}" data-c="${n}"><div class=top><b title="${esc(c.name)}">${esc(c.name)}</b>${group<0?'<button class=mini data-menu title=Options>⋯</button>':close}</div>${info(c)}${extra}</div>`;
+  const card=(c,group,n,extra,close)=>`<div class="col ${view&&view.c===c?'on':''} ${marked.has(c)?'pick':''}" data-f="${group}" data-c="${n}"><div class=top><b title="${esc(c.name)}">${esc(c.name)}</b>${group<0?'<button class=mini data-menu title=Options>⋮</button>':close}</div>${info(c)}${extra}</div>`;
   const addButton=(c,i,n)=>added(c)?'<button class=add disabled>✓ In my collections</button>':`<button class=add data-take="${i},${n}">＋ Add to my collections</button>`;
   const x=i=>`<button class=mini data-close="${i}" title="Remove from this list">✕</button>`;
   let h=`<div class="col ${view?'':'on'}" data-all><div class=top><b>All maps</b></div><small>${plural(maps.length,'map')} · ${plural(new Set(maps.map(key)).size,'set')}</small></div><div class=head><span class=label>My collections</span><button data-new>＋ New</button></div>`;
   h+=mine.map((c,n)=>card(c,-1,n,'','')).join('')||'<div class=sub style="margin:6px">No collections yet.</div>';
   if(imports.length)h+='<div class=head><span class=label>Imported from files</span></div>'+imports.map((f,i)=>{
-    // A file with one collection is a single card; with several, they share one box.
     if(f.collections.length===1)return card(f.collections[0],i,0,addButton(f.collections[0],i,0),x(i));
     const left=f.collections.filter(c=>!added(c)).length;
     return `<div class=group><div class=top><b title="${esc(f.file)}">${esc(f.file)}</b>${x(i)}</div>${f.collections.map((c,n)=>card(c,i,n,addButton(c,i,n),'')).join('')}${left>1?`<button class="add primary" data-takeall="${i}">Add all ${left}</button>`:''}</div>`}).join('');
   const y=$('colls').scrollTop;$('colls').innerHTML=h;$('colls').scrollTop=y;
 }
-// Status icons: double chevron for ranked maps, heart for loved ones.
 const ICON={ranked:'<svg viewBox="0 0 12 12"><path d="M2.5 6 6 2.5 9.5 6M2.5 10 6 6.5 9.5 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',loved:'<svg viewBox="0 0 12 12"><path d="M6 10.8 1.9 6.7C.2 5 .9 1.9 3.4 1.9c1.2 0 2.1.7 2.6 1.6.5-.9 1.4-1.6 2.6-1.6 2.5 0 3.2 3.1 1.5 4.8Z" fill="currentColor"/></svg>',
   pending:'<svg viewBox="0 0 12 12"><path d="M3.6 4a2.4 2.4 0 1 1 3.6 2.1C6.400 6.600 6 7 6 7.900" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="6" cy="10.600" r="1.1" fill="currentColor"/></svg>',
   maps:'<svg viewBox="0 0 12 12"><path d="M1.8 6.4 4.7 9.3 10.2 3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   list:'<svg viewBox="0 0 12 12"><path d="M2 2.5h8M2 6h8M2 9.5h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'};
-// The yellowish question mark of the Missing chip.
 const LOST=`<i class="st missing">${ICON.pending}</i>`, icon=k=>`<i class="st ${k}">${ICON[k]}</i>`;
-// Approved maps count as ranked. Pending, WIP and graveyard are one value in osu!.db.
 const GROUP={ranked:[4,5],loved:[7],pending:[2]};
 const tag=k=>`<span class="st ${k}">${ICON[k]}${{ranked:'Ranked',loved:'Loved',pending:'P/W/G'}[k]}</span>`;
 const setStatus=list=>['ranked','loved','pending'].find(k=>list.some(m=>GROUP[k].includes(m.status)));
@@ -121,7 +122,6 @@ function order(){
   const k=$('sort').value,sign=desc?-1:1;
   if(k==='title'||k==='artist'||k==='mapper'){const text=g=>k==='title'?g.list[0].title:k==='artist'?g.list[0].artist+' '+g.list[0].title:g.list[0].mapper+' '+g.list[0].title;groups.sort((a,b)=>sign*text(a).localeCompare(text(b)));return}
   for(const g of groups){const v=g.list.map(m=>m[k]).filter(x=>x!==null&&(x||k==='grade'));g.v=v.length?(k==='grade'?Math.min(...v):Math.max(...v)):null}
-  // Maps without a value always go last.
   groups.sort((a,b)=>a.v===null?(b.v===null?0:1):b.v===null?-1:sign*(a.v-b.v));
 }
 function refresh(){
@@ -141,7 +141,6 @@ function selbar(){
 }
 let all=null,allFor=null;
 function siblings(k){ if(allFor!==maps){all=new Map;for(const m of maps){const x=key(m);(all.get(x)||all.set(x,[]).get(x)).push(m)}allFor=maps} return all.get(k).slice().sort((a,b)=>b.star-a.star); }
-// Only the cards on screen exist, so large libraries stay fast.
 function draw(){
   const list=$('list'),width=list.clientWidth-4;if(width<=0)return;
   cols=Math.max(2,Math.floor((width+GAP)/(216+GAP)));
@@ -168,7 +167,7 @@ function details(){
   <div class=g>${box('Stars',m.star.toFixed(2))}${box('BPM',m.bpm)}${box('Length',time(m.length))}${box('Objects',num(m.objects))}${box('AR',+m.ar.toFixed(1))}${box('CS',+m.cs.toFixed(1))}${box('OD',+m.od.toFixed(1))}${box('HP',+m.hp.toFixed(1))}</div>
   <div class=label>Difficulties</div>${siblings(key(m)).map(d=>`<div class="df ${d===m?'on':''}" data-m="${d.i}"><em>${view&&inColl.has(d.i)?'✓':''}</em><b>${esc(d.diff)}</b><span>★ ${d.star.toFixed(2)}</span></div>`).join('')}
   <div class=acts><button data-a=add class=primary>＋ Add to collection</button>${view&&!view.file&&inColl.has(m.i)?'<button data-a=remove>Remove</button>':''}</div>
-  <div class=acts><button data-a=web ${m.id>0?'':'disabled'}>Web page</button><button data-a=showfolder>Folder</button></div>
+  <div class=acts><button data-a=web ${m.id>0?'':'disabled'}>Web page</button><button data-a=showfolder>File</button></div>
   <div class=label style="margin-top:14px">Info</div>${kv('Mapper',m.mapper)}${kv('Status',STATUS[m.status]||'Unknown')}${kv('Mode',MODE[m.mode]||'?')}${kv('Last played',date(m.played))}${kv('In collections',mine.filter(c=>calc(c).set.has(m.md5)).map(c=>c.name).join(', ')||'None')}
   <div class=label style="margin-top:14px">Local scores</div>${top5.length?top5.map(s=>kv(GRADES[s[7]]+' · '+s[2]+'x · '+s[3]+' miss · '+s[0],num(s[1]))).join(''):'<div class=sub>No scores on this map.</div>'}`;
 }
@@ -183,7 +182,7 @@ host.addEventListener('message',e=>{const d=e.data;
   else if(d.type==='data')load(d);
   else if(d.type==='loading')$('banner').innerHTML='<h1>Loading your maps…</h1>';
   else if(d.type==='version')document.querySelectorAll('.ver').forEach(x=>x.textContent=d.text);
-  else if(d.type==='nofolder')problem('osu! was not found','Open Settings and choose your osu! folder.');
+  else if(d.type==='nofolder')problem('osu!(lazer) was not found','Open Settings and choose your client.realm folder.');
   else if(d.type==='error')problem('Could not load your maps',d.text);
   else if(d.type==='bg'&&rows[d.i]&&rows[d.i].md5===d.md5){
     if(!d.url){if(d.error&&log.length<30&&!log.includes(d.error))log.push(d.error);return}
@@ -191,11 +190,11 @@ host.addEventListener('message',e=>{const d=e.data;
     if(!d.large)document.querySelectorAll(`[data-bg="${d.i}"]`).forEach(x=>x.style.backgroundImage=`url("${d.url}")`);
     if(selected&&selected.i===d.i){if($('bg'))$('bg').style.backgroundImage=`url("${large[d.i]||d.url}")`;banner()}}
   else if(d.type==='audio'&&d.i===playing){
-    if(!d.content){note('Audio file not found for: '+rows[d.i].folder);return}
+    if(!d.content){note('Audio file not found for: '+rows[d.i].title);return}
     stop();blob=URL.createObjectURL(new Blob([Uint8Array.from(atob(d.content),c=>c.charCodeAt(0))],{type:d.mime}));
     audio.src=blob;audio.play().catch(x=>note('Could not play: '+x.message))}
   else if(d.type==='imported'){imports=d.imports.map(f=>({file:f.file,collections:f.collections.map(coll)}));const f=imports.find(f=>f.file===d.opened);tab();if(f&&f.collections.length){show({c:f.collections[0],file:f.file});const el=document.querySelector('#colls .col.on');(el.closest('.group')||el).scrollIntoView({block:'nearest'})}else side()}
-  else if(d.type==='saved'){rebase();side();note(d.backup?'Saved. A backup of the previous file was kept (Settings > Collection backups).':'Saved.')}
+  else if(d.type==='saved'){rebase();side();note(d.backup?'Saved to client.realm. A backup was kept (Settings > Collection backups).':'Saved.')}
   else if(d.type==='savefail')ask('Not saved',esc(d.text),['OK']);
   else if(d.type==='known'){known=d.known}
   else if(d.type&&d.type.startsWith('dl'))downloadEvent(d);
@@ -209,7 +208,6 @@ $('space').addEventListener('click',e=>{const c=e.target.closest('[data-g]');if(
   else{picked.clear();anchor=n;selbar();select(g.list[0]);return}
   selbar();draw()});
 
-// Small dialogs, so nothing uses the browser's own pop-ups.
 let done=null;
 function ask(title,html,buttons,setup){
   close(null);const box=$('modal');box.querySelector('h3').textContent=title;box.querySelector('.body').innerHTML=html;
@@ -258,7 +256,6 @@ async function combine(kind,list){
   const name=await askName('Name of the new collection',free(kind));if(!name)return;
   const c=create(name,combined(kind,list));changed();show({c,file:null});
 }
-// Each entry is [title, action, explanation].
 function menu(x,y,items,foot){
   const m=$('menu');m.innerHTML=items.map((it,i)=>`<button data-i="${i}">${it[0]}${it[2]?`<small>${it[2]}</small>`:''}</button>`).join('')+(foot?`<p>${foot}</p>`:'');m.style.display='block';
   m.style.left=Math.min(x,innerWidth-m.offsetWidth-6)+'px';m.style.top=Math.min(y,innerHeight-m.offsetHeight-6)+'px';
@@ -288,7 +285,7 @@ function options(c,fileIndex,x,y){
 const at=el=>{const f=+el.dataset.f;return {f,c:(f<0?mine:imports[f].collections)[+el.dataset.c]}};
 function take(list){
   for(const c of list)create(c.name,c.hashes);changed();
-  note(plural(list.length,'collection')+' added to My collections. Press Save to osu! to put '+(list.length===1?'it':'them')+' in the game.');
+  note(plural(list.length,'collection')+' added to My collections. Press Save to osu! to put '+(list.length===1?'it':'them')+' in osu!(lazer).');
 }
 $('colls').addEventListener('click',async e=>{
   tab();
@@ -325,7 +322,6 @@ $('filters').addEventListener('input',e=>{const t=e.target;
 $('sort').onchange=()=>{desc=!['title','artist','mapper','grade'].includes($('sort').value);$('dir').textContent=desc?'↓':'↑';refresh()};
 $('dir').onclick=()=>{desc=!desc;$('dir').textContent=desc?'↓':'↑';refresh()};
 
-// Downloading missing maps: search, confirm, download.
 let busy=false,paused=false,samples=[],active=0,last=0;
 function setBusy(v){busy=v;$('dlstats').innerHTML='';$('dl').classList.toggle('show',v);if(!v){paused=false;$('dlpause').textContent='Pause'}banner()}
 function dlText(text,part){$('dl').querySelector('small').textContent=text;$('dl').querySelector('.bar i').style.width=part*100+'%'}
@@ -344,22 +340,23 @@ async function downloadEvent(d){
     const lost=(d.notFound?`<p>${plural(d.notFound,'map')} not found on any mirror (not submitted, or updated since).</p>`:'')+(d.unchecked_?`<p>${plural(d.unchecked_,'map')} could not be checked because the mirrors did not answer.</p>`:'');
     if(!d.sets){setBusy(false);return ask('Nothing to download',lost||'No maps were found.',['OK'])}
     dlText('Waiting for your confirmation…',0);
-    const r=await ask('Download missing maps',`<p>Found <b>${plural(d.sets,'set')}</b> with ${plural(d.maps,'missing map')}.</p>${lost}<p>They are saved to your Songs folder. Videos: ${$('video').value==='on'?'included':'not included'}.</p>`,['Cancel','Download']);
+    const r=await ask('Download missing maps',`<p>Found <b>${plural(d.sets,'set')}</b> with ${plural(d.maps,'missing map')}.</p>${lost}<p>They are saved to your Downloads folder. Videos: ${$('video').value==='on'?'included':'not included'}.</p>`,['Cancel','Download']);
     if(r&&r.button===1){dlText('Starting…',0);samples=[];active=0;last=0;send('download')}else setBusy(false);
   }
   else if(d.type==='dldone'){
     setBusy(false);
     const line=(n,t)=>n?`<p>${num(n)} ${t}</p>`:'';
-    ask(d.stopped?'Download stopped':d.cancelled?'Download cancelled':'Download finished',
-      (d.stopped?`<p>${esc(d.stopped)}</p>`:'')+line(d.saved,'downloaded')+line(d.present,'already in your Songs folder')+line(d.outdated,'downloaded with a different version of a map')+
+    const btns=d.canImport?['Close','Import to osu!lazer']:['OK'];
+    const r=await ask(d.stopped?'Download stopped':d.cancelled?'Download cancelled':'Download finished',
+      (d.stopped?`<p>${esc(d.stopped)}</p>`:'')+line(d.saved,'downloaded')+line(d.present,'already in osu!lazer or Downloads folder')+line(d.outdated,'downloaded with a different version of a map')+
       (d.failed.length?`<p>${num(d.failed.length)} failed. Set ids: ${d.failed.slice(0,30).join(', ')}${d.failed.length>30?'…':''}</p>`:'')+
-      (d.saved?'<p>Open osu!, press <b>F5</b> in song select to import, close the game, then use Settings, Reload.</p>':''),['OK']);
+      (d.canImport?'<p>Click <b>Import to osu!lazer</b> to send these beatmaps into the game.</p>':(d.saved?'<p>Set osu!.exe in Settings (or drag the .osz files into osu!lazer) to import them, then use Settings, Reload.</p>':'')),btns);
+    if(d.canImport&&r&&r.button===1)send('importlazer');
   }
 }
 const clock=s=>s<60?Math.ceil(s)+' s':s<3600?Math.round(s/60)+' min':Math.floor(s/3600)+' h '+Math.round(s%3600/60)+' min';
 function progress(d){
   const now=Date.now();
-  // Time spent paused does not count towards the estimate.
   if(last&&!paused)active+=(now-last)/1000;last=now;
   samples.push([now,d.bytes]);while(samples.length>10)samples.shift();
   const [t,b]=samples[0],speed=now>t?(d.bytes-b)/((now-t)/1000):0,got=d.saved+d.failed;
@@ -368,8 +365,7 @@ function progress(d){
   $('dlstats').innerHTML=stat('Speed',paused?'–':(speed/1048576).toFixed(2)+' MB/s')+stat('Time left',paused?'–':got<2?'…':clock(active/got*(d.total-d.done)))+stat('Skipped',num(d.skipped))+stat('Failed',num(d.failed));
 }
 
-// What is known about each missing map. A collection file only stores a code for each one.
-const STATE={notfound:'Not found on the mirrors (not submitted, or updated since)',found:'Found on a mirror, not downloaded yet',downloaded:'Downloaded. Press F5 in osu!, close it, then Reload',different:'Downloaded, but the mirror only has a different version',failed:'Download failed'};
+const STATE={notfound:'Not found on the mirrors (not submitted, or updated since)',found:'Found on a mirror, not downloaded yet',downloaded:'Downloaded. Import to osu!lazer, then Reload',different:'Downloaded, but the mirror only has a different version',failed:'Download failed'};
 function showMissing(c){
   const list=calc(c).missing;
   const rows=list.slice(0,300).map(h=>{const k=known[h]||{};
@@ -378,10 +374,9 @@ function showMissing(c){
 }
 function recount(){for(const c of [...mine,...imports.flatMap(f=>f.collections)])c.cache=null;side();refresh()}
 function ignore(c){
-  // Maps already downloaded will show up after osu! imports them, so they are kept.
   const all=calc(c).missing,list=all.filter(h=>!(known[h]&&known[h].state==='downloaded')),kept=all.length-list.length;
-  if(!list.length)return ask('Nothing to ignore','These maps are already downloaded. Press F5 in osu!, close the game, then use Settings, Reload.',['OK']);
-  sure('Ignore missing maps',`Stop counting ${plural(list.length,'map')} as missing? Nothing is deleted and you can undo this from the ⋯ menu.${kept?' '+plural(kept,'downloaded map')+' will stay, waiting to be imported.':''}`,'Ignore').then(ok=>{
+  if(!list.length)return ask('Nothing to ignore','These maps are already downloaded. Import them into osu!(lazer), then use Settings, Reload.',['OK']);
+  sure('Ignore missing maps',`Stop counting ${plural(list.length,'map')} as missing? Nothing is deleted and you can undo this from the ⋮ menu.${kept?' '+plural(kept,'downloaded map')+' will stay, waiting to be imported.':''}`,'Ignore').then(ok=>{
     if(!ok)return;for(const h of list)ignored.add(h);post('ignore',{hashes:list,value:true});recount()});
 }
 function restore(c){const list=c.hashes.filter(h=>ignored.has(h));for(const h of list)ignored.delete(h);post('ignore',{hashes:list,value:false});recount()}
@@ -401,8 +396,9 @@ const tab=p=>{for(const [id,cls] of [['tabLib',''],['tabSet','prefs'],['tabHelp'
 $('tabLib').onclick=()=>tab();$('tabSet').onclick=()=>tab('prefs');$('tabHelp').onclick=()=>tab('help');
 $('report').onclick=()=>host.postMessage({cmd:'report',i:selected?selected.i:-1,log:log.join('\n')});
 let wait;$('q').addEventListener('input',()=>{clearTimeout(wait);wait=setTimeout(refresh,200)});
-for(const id of ['folder','songs','reload'])$(id).onclick=()=>safely(id);
+for(const id of ['folder','exe','songs','reload'])$(id).onclick=()=>safely(id);
 for(const id of ['min','max','close','backups'])$(id).onclick=()=>send(id);
+$('importLazer').onclick=()=>send('importlazer');
 const bar=document.querySelector('header'),grab=e=>e.button===0&&!e.target.closest('button,input');
 bar.addEventListener('mousedown',e=>{if(grab(e))send(e.detail===2?'max':'drag')});
 $('top').addEventListener('mousedown',e=>{if(e.button===0)send('sizetop')});

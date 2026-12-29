@@ -5,13 +5,8 @@ using System.Linq;
 using System.Text;
 
 namespace MapCollector {
-// Everything that writes collection files lives here.
 public static class Store {
-  public static long Stamp(string path) { return File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0; }
-
-  public static int DatabaseVersion(string path) {
-    using (var r = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) return r.ReadInt32();
-  }
+  public static long Stamp(string path) { return !string.IsNullOrEmpty(path) && File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks : 0; }
 
   static void Text(BinaryWriter w, string s) { w.Write((byte)0x0b); w.Write(s ?? ""); }
 
@@ -34,33 +29,12 @@ public static class Store {
     return true;
   }
 
-  // Backup first, write to a temporary file, read it back, and only then replace the original.
-  public static string Save(string target, int version, List<Coll> colls, string backups) {
-    string backup = null;
-    if (File.Exists(target)) {
-      Directory.CreateDirectory(backups);
-      var stem = Path.Combine(backups, "collection-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-      backup = stem + ".db";
-      for (int n = 2; File.Exists(backup); n++) backup = stem + "-" + n + ".db";
-      File.Copy(target, backup);
-    }
-    var temp = target + ".mapcollector.tmp";
-    try {
-      Write(temp, version, colls);
-      if (!Same(colls, OsuFiles.Collections(temp))) throw new IOException("The new file did not match after writing.");
-      if (File.Exists(target)) File.Replace(temp, target, null);
-      else File.Move(temp, target);
-    } finally { if (File.Exists(temp)) File.Delete(temp); }
-    return backup;
-  }
-
   public static string SafeName(string name) {
     var bad = "<>:\"/\\|?*";
     var clean = new string((name ?? "").Where(c => c >= 32 && bad.IndexOf(c) < 0).ToArray()).Trim().TrimEnd('.');
     return clean.Length == 0 ? "collection" : clean.Length > 60 ? clean.Substring(0, 60) : clean;
   }
 
-  // Keeps a private copy, so the list survives if the downloaded file is moved or deleted.
   public static string Import(string file, string folder) {
     Directory.CreateDirectory(folder);
     var stem = SafeName(Path.GetFileNameWithoutExtension(file));

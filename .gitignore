@@ -4,3 +4,8 @@ lib/
 *.zip
 *report*.txt
 __pycache__/
+
+bin/
+obj/
+publish/
+*.user

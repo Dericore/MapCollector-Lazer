@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -7,12 +6,11 @@ using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 namespace MapCollector {
-// A public beatmap mirror. {id} is the beatmap set id, {md5} a difficulty hash.
 public class Mirror {
   public string Name, Full, NoVideo, Lookup, SetInfo;
   int failures; DateTime until = DateTime.MinValue;
@@ -20,7 +18,6 @@ public class Mirror {
   public bool Resting { get { lock (this) return DateTime.UtcNow < until; } }
   public TimeSpan Wait { get { lock (this) return until - DateTime.UtcNow; } }
   public void Worked() { lock (this) failures = 0; }
-  // Rest a mirror that asks us to slow down, or that keeps failing.
   public void Failed(int retryAfter) {
     lock (this) {
       if (retryAfter > 0) { until = DateTime.UtcNow.AddSeconds(Math.Min(retryAfter, 120)); Throttled = true; }
@@ -43,7 +40,6 @@ public class Mirror {
 public class Found {
   public Dictionary<int, List<string>> Sets = new Dictionary<int, List<string>>();
   public List<string> NotFound = new List<string>(), Unchecked = new List<string>();
-  // hash -> set name and difficulty name, when a mirror knows them
   public Dictionary<string, string[]> Names = new Dictionary<string, string[]>();
 }
 
@@ -51,7 +47,6 @@ public class Result {
   public int Saved, Present, Outdated, Done, Total;
   public string Mirror = "", Stopped;
   public List<int> Failed = new List<int>();
-  // hash -> "downloaded", "different" or "failed"
   public Dictionary<string, string> States = new Dictionary<string, string>();
 }
 
@@ -67,10 +62,8 @@ public class Downloader {
   public bool Cancelled { get { return cancel.IsCancellationRequested; } }
 
   class Reply { public int Status; public int RetryAfter; }
-  // A problem with the local disk, which must not be blamed on the mirror.
   class DiskException : Exception { public DiskException(Exception inner) : base(inner.Message, inner) { } }
 
-  // Downloads one address into a stream. Status 0 means the server could not be reached.
   Reply Get(string url, Stream into, long limit) {
     var reply = new Reply();
     try {
@@ -102,75 +95,82 @@ public class Downloader {
     return reply;
   }
 
-  object Json(Mirror mirror, string url, out int status) {
+  JsonNode Json(Mirror mirror, string url, out int status) {
     using (var memory = new MemoryStream()) {
       var reply = Get(url, memory, 8 << 20);
       status = reply.Status;
       if (reply.Status == 200) {
         try {
-          var value = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(Encoding.UTF8.GetString(memory.ToArray()));
+          var value = JsonNode.Parse(Encoding.UTF8.GetString(memory.ToArray()));
           mirror.Worked(); return value;
-        } catch (ArgumentException) { status = 0; }
+        } catch (Exception) { status = 0; }
       }
       if (reply.Status != 404) mirror.Failed(reply.RetryAfter); else mirror.Worked();
       return null;
     }
   }
 
-  static IEnumerable<KeyValuePair<string, object>> Walk(object node) {
-    var map = node as IDictionary<string, object>;
-    if (map != null) foreach (var pair in map) { yield return pair; foreach (var inner in Walk(pair.Value)) yield return inner; }
-    var list = node as object[];
-    if (list != null) foreach (var item in list) foreach (var inner in Walk(item)) yield return inner;
+  static string Text(JsonObject map, string key) {
+    JsonNode value;
+    if (map != null && map.TryGetPropertyValue(key, out value) && value != null) {
+      try { return value.GetValue<string>(); } catch (Exception) { return value.ToString(); }
+    }
+    return null;
   }
 
-  static int SetId(object json) {
-    var map = json as IDictionary<string, object>;
-    object value;
+  static int SetId(JsonNode node) {
+    var map = node as JsonObject;
     if (map == null) return 0;
-    foreach (var name in new[] { "beatmapset_id", "ParentSetID", "ParentSetId" })
-      if (map.TryGetValue(name, out value) && value != null) { int id; if (int.TryParse(value.ToString(), out id)) return id; }
+    foreach (var name in new[] { "beatmapset_id", "ParentSetID", "ParentSetId" }) {
+      var s = Text(map, name);
+      int id;
+      if (s != null && int.TryParse(s, out id)) return id;
+    }
     return 0;
   }
 
-  // When every mirror is resting, wait for the first one instead of failing.
   void WaitForMirror(IEnumerable<Mirror> mirrors) {
     var list = mirrors.ToList();
     if (list.All(m => m.Resting)) cancel.Token.WaitHandle.WaitOne(list.Min(m => m.Wait) + TimeSpan.FromMilliseconds(100));
     cancel.Token.ThrowIfCancellationRequested();
   }
 
-  static string Text(IDictionary<string, object> map, string key) {
-    object value;
-    return map != null && map.TryGetValue(key, out value) ? value as string : null;
+  static IEnumerable<JsonObject> Maps(JsonNode node) {
+    var map = node as JsonObject;
+    if (map != null) {
+      yield return map;
+      foreach (var kv in map)
+        foreach (var m in Maps(kv.Value)) yield return m;
+    }
+    var list = node as JsonArray;
+    if (list != null) {
+      foreach (var item in list)
+        foreach (var m in Maps(item)) yield return m;
+    }
   }
 
-  static IEnumerable<IDictionary<string, object>> Maps(object node) {
-    var map = node as IDictionary<string, object>;
-    if (map != null) { yield return map; foreach (var v in map.Values) foreach (var m in Maps(v)) yield return m; }
-    var list = node as object[];
-    if (list != null) foreach (var item in list) foreach (var m in Maps(item)) yield return m;
-  }
-
-  // Search answers list whole sets; only accept the one that really holds the wanted file.
-  static int FromSearch(object json, string hash, out object set, out string version) {
+  static int FromSearch(JsonNode node, string hash, out JsonNode set, out string version) {
     set = null; version = null;
-    var root = json as IDictionary<string, object>;
-    object value;
-    if (root == null || !root.TryGetValue("beatmapsets", out value) || !(value is object[])) return 0;
-    foreach (var item in (object[])value)
-      foreach (var map in Maps(item))
+    var root = node as JsonObject;
+    JsonNode value;
+    if (root == null || !root.TryGetPropertyValue("beatmapsets", out value) || !(value is JsonArray)) return 0;
+    foreach (var item in (JsonArray)value) {
+      foreach (var map in Maps(item)) {
         if (string.Equals(Text(map, "checksum"), hash, StringComparison.OrdinalIgnoreCase)) {
-          var found = item as IDictionary<string, object>; object id; int number;
-          if (found != null && found.TryGetValue("id", out id) && id != null && int.TryParse(id.ToString(), out number)) {
+          var found = item as JsonObject;
+          var idStr = Text(found, "id");
+          int number;
+          if (idStr != null && int.TryParse(idStr, out number)) {
             set = item; version = Text(map, "version"); return number;
           }
         }
+      }
+    }
     return 0;
   }
 
-  static string SetName(object json) {
-    foreach (var map in Maps(json)) {
+  static string SetName(JsonNode node) {
+    foreach (var map in Maps(node)) {
       string artist = Text(map, "artist") ?? Text(map, "Artist"), title = Text(map, "title") ?? Text(map, "Title");
       if (!string.IsNullOrEmpty(title)) return string.IsNullOrEmpty(artist) ? title : artist + " - " + title;
     }
@@ -196,7 +196,6 @@ public class Downloader {
     if (problem != null && !Cancelled) throw problem;
   }
 
-  // Finds which beatmap set each missing difficulty belongs to.
   public Found Find(List<string> hashes, Action<int, int, int> progress) {
     var found = new Found();
     var wanted = hashes.Where(h => h != null && Regex.IsMatch(h, "^[0-9a-fA-F]{32}$")).Select(h => h.ToLowerInvariant()).Distinct().ToList();
@@ -214,7 +213,7 @@ public class Downloader {
     Parallel2(wanted.Count, i => {
       var hash = wanted[i];
       lock (found) if (!pending.Contains(hash)) return;
-      bool answered = false; int set = 0; Mirror source = null; object hit = null; string version = null;
+      bool answered = false; int set = 0; Mirror source = null; JsonNode hit = null; string version = null;
       var main = Mirrors.First(m => m.Lookup != null);
       for (int attempt = 0; attempt < 4 && set == 0 && !answered; attempt++) {
         WaitIfThrottled(main);
@@ -223,17 +222,15 @@ public class Downloader {
           int status;
           var json = Json(mirror, mirror.Lookup.Replace("{md5}", hash), out status);
           if (status == 404 && mirror == main) answered = true;
-          if ((set = SetId(json)) > 0) { source = mirror; hit = json; version = Text(json as IDictionary<string, object>, "version"); break; }
+          if ((set = SetId(json)) > 0) { source = mirror; hit = json; version = Text(json as JsonObject, "version"); break; }
           if ((set = FromSearch(json, hash, out hit, out version)) > 0) { source = mirror; break; }
         }
-        // Only ask again when the main mirror was merely busy.
         if (!main.Resting || !main.Throttled) break;
       }
       if (set > 0) {
         place(hash, set);
         var name = SetName(hit);
         lock (found) found.Names[hash] = new[] { name, version };
-        // One request for the whole set saves asking again for its other difficulties.
         bool first; lock (found) first = looked.Add(set);
         if (first && source.SetInfo != null && pending.Count > 0) {
           int status;
@@ -257,7 +254,6 @@ public class Downloader {
 
   class Package { public HashSet<string> Hashes = new HashSet<string>(); public string Title; }
 
-  // Returns null when the file is not a complete beatmap package.
   static Package Inspect(string path) {
     try {
       using (var zip = ZipFile.OpenRead(path))
@@ -280,32 +276,31 @@ public class Downloader {
     } catch (InvalidDataException) { return null; }
   }
 
-  // True when this set is already waiting in Songs or already unpacked with the wanted files.
-  // A half written or damaged .osz does not count; "inside" lists the files of a good one.
-  static bool Present(string songs, int set, List<string> wanted, out HashSet<string> inside) {
-    var prefix = set + " "; inside = null;
-    foreach (var osz in Directory.GetFiles(songs, prefix + "*.osz").Concat(new[] { Path.Combine(songs, set + ".osz") }.Where(File.Exists))) {
-      var package = Inspect(osz);
-      if (package != null) { inside = package.Hashes; return true; }
+  static bool Present(string dlDir, HashSet<string> ownedHashes, HashSet<int> ownedSetIds, int set, List<string> wanted, out HashSet<string> inside) {
+    inside = null;
+    if (ownedHashes != null && wanted.All(ownedHashes.Contains)) return true;
+    if (ownedSetIds != null && ownedSetIds.Contains(set) && wanted.Count == 0) return true;
+    if (Directory.Exists(dlDir)) {
+      var prefix = set + " ";
+      foreach (var osz in Directory.GetFiles(dlDir, prefix + "*.osz").Concat(new[] { Path.Combine(dlDir, set + ".osz") }.Where(File.Exists))) {
+        var package = Inspect(osz);
+        if (package != null) { inside = package.Hashes; return true; }
+      }
     }
-    var have = new HashSet<string>();
-    using (var md5 = MD5.Create())
-      foreach (var folder in Directory.GetDirectories(songs, prefix + "*"))
-        foreach (var file in Directory.GetFiles(folder, "*.osu"))
-          have.Add(BitConverter.ToString(md5.ComputeHash(File.ReadAllBytes(file))).Replace("-", "").ToLowerInvariant());
-    return wanted.All(have.Contains);
+    return false;
   }
 
-  public Result Download(Dictionary<int, List<string>> sets, string songs, string temp, bool video, Action<int, int, int, string> progress) {
+  public Result Download(Dictionary<int, List<string>> sets, string dlDir, string temp, bool video, HashSet<string> ownedHashes, HashSet<int> ownedSetIds, Action<int, int, int, string> progress) {
     var queue = sets.ToList(); int done = 0, inRow = 0;
     var result = Live = new Result { Total = queue.Count };
     Action<List<string>, string> mark = (hashes, state) => { lock (result) foreach (var h in hashes) result.States[h] = state; };
     Directory.CreateDirectory(temp);
+    Directory.CreateDirectory(dlDir);
     Parallel2(queue.Count, i => {
       int set = queue[i].Key; var wanted = queue[i].Value; var used = "";
       try {
         HashSet<string> inside;
-        if (Present(songs, set, wanted, out inside)) {
+        if (Present(dlDir, ownedHashes, ownedSetIds, set, wanted, out inside)) {
           lock (result) result.Present++;
           mark(wanted.Where(h => inside == null || inside.Contains(h)).ToList(), "downloaded");
           mark(wanted.Where(h => inside != null && !inside.Contains(h)).ToList(), "different");
@@ -323,18 +318,21 @@ public class Downloader {
               Reply reply;
               using (var file = File.Create(part)) reply = Get((video ? mirror.Full : mirror.NoVideo).Replace("{id}", set.ToString()), file, 600L << 20);
               if (reply.Status != 0) reached = true;
+              if (reply.Status == 200 && File.Exists(part)) {
+                var raw = File.ReadAllBytes(part);
+                var unwrapped = LazerFiles.UnwrapOszBuffer(raw);
+                if (unwrapped != null && unwrapped.Length != raw.Length) File.WriteAllBytes(part, unwrapped);
+              }
               var package = reply.Status == 200 ? Inspect(part) : null;
               if (package == null) { if (reply.Status != 404) mirror.Failed(reply.RetryAfter); continue; }
               mirror.Worked();
-              // A mirror may hold an older version of the set, so check the files inside.
               complete = wanted.All(package.Hashes.Contains);
               if (complete || best == null) { File.Delete(spare); File.Move(part, spare); best = package; used = mirror.Name; }
               if (complete) break;
             }
             if (best != null) {
               var name = Store.SafeName(set + " " + (best.Title ?? "")) + ".osz";
-              var target = Path.Combine(songs, name);
-              // Copy under another name first, so an interrupted copy never looks like a finished map.
+              var target = Path.Combine(dlDir, name);
               var unfinished = target + ".part";
               try {
                 File.Copy(spare, unfinished, true);
@@ -346,7 +344,6 @@ public class Downloader {
               mark(wanted.Where(h => !best.Hashes.Contains(h)).ToList(), "different");
             } else lock (result) {
               result.Failed.Add(set); mark(wanted, "failed");
-              // Nothing working at all usually means no internet, so do not burn through the list.
               if (reached) inRow = 0;
               else if (++inRow >= 8) { result.Stopped = "Several downloads failed in a row. Check your internet connection and try again."; Cancel(); }
             }
