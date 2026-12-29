@@ -1,0 +1,6 @@
+out/
+lib/
+*.db
+*.zip
+*report*.txt
+__pycache__/

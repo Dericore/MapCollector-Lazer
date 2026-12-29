@@ -1,0 +1,62 @@
+# Builds Map Collector on GitHub and publishes the download whenever the VERSION file changes.
+name: release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the WebView2 libraries from NuGet
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3856.49" -OutFile webview2.zip
+          Expand-Archive webview2.zip webview2
+          New-Item -ItemType Directory lib, out | Out-Null
+          Copy-Item webview2/lib/net462/Microsoft.Web.WebView2.Core.dll, webview2/lib/net462/Microsoft.Web.WebView2.WinForms.dll, webview2/runtimes/win-x64/native/WebView2Loader.dll lib
+      - name: Compile
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION).Trim()
+          $v = [version]$version
+          $full = "{0}.{1}.{2}.0" -f $v.Major, $v.Minor, [Math]::Max($v.Build, 0)
+          if (-not (Select-String -Path src/App.cs -SimpleMatch "AssemblyVersion(`"$full`")")) { throw "VERSION and src/App.cs do not match." }
+          $options = @("-target:winexe", "-platform:x64", "-optimize", "-win32icon:assets/icon.ico", "-out:out/MapCollector.exe")
+          $options += Get-ChildItem ui -File | ForEach-Object { "-resource:ui/$($_.Name),$($_.Name)" }
+          $options += "System.dll", "System.Core.dll", "System.Windows.Forms.dll", "System.Drawing.dll", "System.Web.Extensions.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll", "lib/Microsoft.Web.WebView2.Core.dll", "lib/Microsoft.Web.WebView2.WinForms.dll" | ForEach-Object { "-r:$_" }
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" $options (Get-ChildItem src/*.cs).FullName
+          if ($LASTEXITCODE -ne 0) { throw "The build failed." }
+          Copy-Item lib/*.dll, THIRD-PARTY.txt out
+          Copy-Item webview2/LICENSE.txt out/WebView2-LICENSE.txt
+          if (Test-Path LICENSE) { Copy-Item LICENSE out/LICENSE.txt }
+          Compress-Archive out/* MapCollector.zip
+      - name: Build the installer and try it
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$((Get-Content VERSION).Trim())" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer was not built." }
+          $app = "$env:LOCALAPPDATA\Programs\Map Collector"
+          Start-Process ./MapCollectorSetup.exe "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          if (-not (Test-Path "$app\MapCollector.exe")) { throw "The installer did not install the app." }
+          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          Start-Sleep 5
+          if (Test-Path "$app\MapCollector.exe") { throw "The uninstaller left the app behind." }
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content VERSION).Trim()
+          gh release view "v$version" *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host "v$version is already published."; exit 0 }
+          $options = @("v$version", "MapCollectorSetup.exe", "MapCollector.zip", "--title", "Map Collector $version", "--notes", "Download and run MapCollectorSetup.exe. MapCollector.zip is the portable version, also used by the in-app update.", "--target", $env:GITHUB_SHA)
+          if ($version.StartsWith("0.")) { $options += "--prerelease" }
+          gh release create $options
+          if ($LASTEXITCODE -ne 0) { throw "The release was not created." }
