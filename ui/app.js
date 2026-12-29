@@ -5,6 +5,7 @@ const CARD=190, GAP=10;
 let rows=[],broken=0,maps=[],mine=[],imports=[],view=null,picked=new Map,marked=new Set,anchor=-1,dirty=false,baseline=[],known={},ignored=new Set,scores={},byHash=new Map,groups=[],cols=1,log=[],inColl=new Set,selected=null,bgs={},asked=new Set,playing=-1;
 const audio=new Audio;audio.volume=.3;
 let large={},askedLarge=new Set,blob=null;
+let autoplay=localStorage.getItem('autoplay')==='on';
 const time=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 const num=n=>n.toLocaleString('en-US');
 const key=m=>m.setId>0?'s'+m.setId:'f'+m.folder;
@@ -38,9 +39,10 @@ function load(d){
   $('songsPath').textContent=d.songs;
   $('exePath').textContent=d.exe||'Not found — click Change to select osu!.exe';
   updateImportBtn(d.pendingOsz||0,d.exe);
-  $('video').value=d.video?'on':'off';$('folderPath').textContent=d.folder||'';log=[];
+  $('video').value=d.video?'on':'off';$('rpc').value=d.rpc?'on':'off';$('folderPath').textContent=d.folder||'';log=[];
   $('warn').textContent=d.warning||'';
-  side();refresh();details();
+  side();refresh();details();sendRpc();
+  if(autoplay&&groups.length){const m=groups[Math.floor(Math.random()*groups.length)].list[0];select(m,true);play(m);}
 }
 function rebase(){baseline=mine.map(c=>({c,name:c.name,maps:c.hashes.join()}));checkDirty()}
 function checkDirty(){
@@ -171,11 +173,12 @@ function details(){
   <div class=label style="margin-top:14px">Info</div>${kv('Mapper',m.mapper)}${kv('Status',STATUS[m.status]||'Unknown')}${kv('Mode',MODE[m.mode]||'?')}${kv('Last played',date(m.played))}${kv('In collections',mine.filter(c=>calc(c).set.has(m.md5)).map(c=>c.name).join(', ')||'None')}
   <div class=label style="margin-top:14px">Local scores</div>${top5.length?top5.map(s=>kv(GRADES[s[7]]+' · '+s[2]+'x · '+s[3]+' miss · '+s[0],num(s[1]))).join(''):'<div class=sub>No scores on this map.</div>'}`;
 }
-function select(m){selected=m;playLabel();if(!askedLarge.has(m.i)){askedLarge.add(m.i);send('bglarge',m.i)}details();banner();draw()}
+function select(m,silent){selected=m;playLabel();if(!askedLarge.has(m.i)){askedLarge.add(m.i);send('bglarge',m.i)}details();banner();draw();if(!silent&&autoplay&&(playing<0||!rows[playing]||key(rows[playing])!==key(m)))play(m)}
+function sendRpc(){post('rpc',{i:playing,cur:audio.currentTime||0,dur:audio.duration||0,paused:audio.paused||!audio.src,name:view&&view.c?view.c.name:''})}
 function stop(){audio.pause();audio.removeAttribute('src');if(blob)URL.revokeObjectURL(blob);blob=null}
 function problem(title,text){note(text);$('banner').innerHTML=`<h1>${esc(title)}</h1><p>${esc(text)}</p><div class=chips><button data-go=reload>Try again</button><button data-go=settings>Open Settings</button></div>`}
 function play(m){stop();playing=m.i;$('now').textContent='♫ '+m.artist+' — '+m.title;send('audio',m.i)}
-function step(d){if(!groups.length)return;let n=groups.findIndex(g=>selected&&key(selected)===g.k);n=n<0?(d>0?0:groups.length-1):(n+d+groups.length)%groups.length;const l=$('list'),y=Math.floor(n/cols)*(CARD+GAP);if(y<l.scrollTop||y+CARD>l.scrollTop+l.clientHeight)l.scrollTop=y;select(groups[n].list[0]);play(selected)}
+function step(d){if(!groups.length)return;let n=groups.findIndex(g=>selected&&key(selected)===g.k);n=n<0?(d>0?0:groups.length-1):(n+d+groups.length)%groups.length;const l=$('list'),y=Math.floor(n/cols)*(CARD+GAP);if(y<l.scrollTop||y+CARD>l.scrollTop+l.clientHeight)l.scrollTop=y;select(groups[n].list[0],true);play(selected)}
 
 host.addEventListener('message',e=>{const d=e.data;
   if(d.type==='update'){$('update').textContent='Outdated, click to update (v'+d.version+')';$('update').hidden=false}
@@ -201,7 +204,7 @@ host.addEventListener('message',e=>{const d=e.data;
   else if(d.type==='window')$('max').textContent=d.max?'❐':'☐';
 });
 $('list').addEventListener('scroll',draw);addEventListener('resize',draw);
-function show(v){view=v;side();refresh();details()}
+function show(v){view=v;side();refresh();details();sendRpc()}
 $('space').addEventListener('click',e=>{const c=e.target.closest('[data-g]');if(!c)return;const n=+c.dataset.g,g=groups[n];
   if(e.shiftKey&&anchor>=0){for(let i=Math.min(n,anchor);i<=Math.max(n,anchor);i++)picked.set(groups[i].k,groups[i].list)}
   else if(e.ctrlKey){picked.has(g.k)?picked.delete(g.k):picked.set(g.k,g.list);anchor=n}
@@ -389,6 +392,7 @@ function missingItems(c){
 $('dlpause').onclick=()=>{paused=!paused;post('pause',{value:paused});$('dlpause').textContent=paused?'Resume':'Pause';if(paused)note('Paused. Files already downloading will finish first.')};
 $('dlstop').onclick=()=>{send('stop');dlText('Cancelling…',0);if($('modal').classList.contains('show')){close(null);setBusy(false)}};
 $('video').onchange=()=>post('video',{value:$('video').value==='on'});
+$('rpc').onchange=()=>{post('rpcset',{value:$('rpc').value==='on',name:view&&view.c?view.c.name:''});if($('rpc').value==='on')sendRpc()};
 $('save').onclick=()=>post('save',{collections:mine.map(coll)});
 const safely=async cmd=>{if(!dirty||await sure('Unsaved changes','Your unsaved collection changes will be lost.','Continue'))send(cmd)};
 $('discard').onclick=()=>safely('reload');
@@ -408,7 +412,22 @@ $('mybackup').onclick=()=>send('mybackup');$('restore').onclick=()=>send('restor
 $('play').onclick=()=>{if(selected&&(playing!==selected.i||!audio.src))play(selected);else if(audio.src)audio.paused?audio.play():audio.pause()};
 function playLabel(){$('play').textContent=audio.src&&!audio.paused&&(!selected||selected.i===playing)?'⏸ Pause song':'▶ Play song'}
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
-audio.onplay=audio.onpause=playLabel;
+audio.onplay=()=>{playLabel();sendRpc()};audio.onpause=()=>{playLabel();sendRpc()};audio.onloadedmetadata=sendRpc;audio.onseeked=sendRpc;
+audio.onended=()=>{if(autoplay)step(1)};
+function autoLabel(){$('auto').classList.toggle('on',autoplay)}
+$('auto').onclick=()=>{
+  autoplay=!autoplay;
+  localStorage.setItem('autoplay',autoplay?'on':'off');
+  autoLabel();
+  if(autoplay){
+    if(audio.src&&audio.paused&&(!selected||(rows[playing]&&key(rows[playing])===key(selected)))) audio.play();
+    else if(!audio.src||audio.paused){
+      const m=selected||(groups.length?groups[Math.floor(Math.random()*groups.length)].list[0]:null);
+      if(m){if(!selected)select(m,true);play(m);}
+    }
+  }
+};
+autoLabel();
 audio.onerror=()=>{if(audio.src&&blob)note('Audio error '+(audio.error&&audio.error.code))};
 audio.ontimeupdate=()=>{$('cur').textContent=time(audio.currentTime);$('dur').textContent=time(audio.duration||0);$('seek').value=audio.duration?audio.currentTime/audio.duration*1000:0};
 $('seek').oninput=e=>{if(audio.duration)audio.currentTime=e.target.value/1000*audio.duration};

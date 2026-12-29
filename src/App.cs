@@ -24,6 +24,8 @@ namespace MapCollector {
 public class Request {
   public string cmd, name, file, log;
   public int i = -1;
+  public double cur, dur;
+  public bool paused;
   public bool value;
   public List<string> hashes;
   public List<Coll> collections;
@@ -33,6 +35,7 @@ public class Missing { public int set; public string name, diff, state; }
 
 public class Window : Form {
   readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
+  readonly DiscordPresence rpc = new DiscordPresence();
   static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions { IncludeFields = true, PropertyNameCaseInsensitive = true };
   readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MapCollector");
   string osuDir, songs, exePath;
@@ -58,7 +61,7 @@ public class Window : Form {
         MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { e.Cancel = true; return; }
       if (dirty && MessageBox.Show(this, "You have unsaved collection changes. Close without saving?", Text,
         MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) e.Cancel = true;
-      else if (job != null) job.Cancel();
+      else { if (job != null) job.Cancel(); rpc.Dispose(); }
     };
   }
 
@@ -159,7 +162,7 @@ public class Window : Form {
       Send(new {
         type = "data", imports = Imports(), folder = dir, warning = result.Item4, songs, songsFound = Directory.Exists(songs),
         exe = exePath ?? "", pendingOsz = PendingOszCount(),
-        video = Setting("video") == "on", known = Known(), ignored = Ignored(),
+        video = Setting("video") == "on", rpc = Setting("rpc") != "off", known = Known(), ignored = Ignored(),
         maps = maps.Select(m => new object[] { m.Md5, m.Artist, m.Title, m.Diff, m.Mapper, m.Folder, m.Id, m.SetId, m.Status, m.Mode,
           m.Objects, m.Length, R(m.Ar), R(m.Cs), R(m.Hp), R(m.Od), R(m.Stars), m.Bpm, m.Unplayed ? 0 : m.LastPlayed }),
         collections = result.Item2.Select(c => new { name = c.Name, hashes = c.Hashes }),
@@ -445,7 +448,7 @@ public class Window : Form {
       if (cmd == "ready") {
         Send(new { type = "version", text = Short(Current) });
         var saved = Setting("osu-folder");
-        osuDir = LazerFiles.IsLazerDir(saved) ? saved : LazerFiles.DetectLazerDir();
+        osuDir = LazerFiles.IsLazerDir(saved) ? saved : LazerFiles.DetectLazerDir(); rpc.SetEnabled(Setting("rpc") != "off");
         await LoadAll();
         await CheckUpdate();
       }
@@ -499,6 +502,8 @@ public class Window : Form {
       else if (cmd == "pause" && job != null) { if (msg.value) job.Running.Reset(); else job.Running.Set(); }
       else if (cmd == "stop" && job != null) job.Cancel();
       else if (cmd == "video") Save("video", msg.value ? "on" : "off");
+      else if (cmd == "rpcset") { Save("rpc", msg.value ? "on" : "off"); rpc.SetEnabled(msg.value); if (msg.value) rpc.UpdateIdle(msg.name, maps.Count); }
+      else if (cmd == "rpc") { if (!msg.paused && i >= 0 && i < maps.Count) rpc.UpdateSong(maps[i], msg.name, msg.cur, msg.dur, false); else if (i >= 0 && i < maps.Count && msg.dur > 0) rpc.UpdateSong(maps[i], msg.name, msg.cur, msg.dur, true); else rpc.UpdateIdle(msg.name, maps.Count); }
       else if (cmd == "report") Report(i, msg.log ?? "");
       else if (cmd == "bg") await SendPicture(i, false);
       else if (cmd == "bglarge") await SendPicture(i, true);
