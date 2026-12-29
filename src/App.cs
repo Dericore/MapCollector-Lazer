@@ -14,8 +14,8 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("Map Collector")]
 [assembly: AssemblyProduct("Map Collector")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 [assembly: AssemblyDescription("Beatmap collection manager for osu!(stable). Unofficial fan project.")]
 [assembly: AssemblyCompany("fentary")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 fentary. GPL-3.0.")]
